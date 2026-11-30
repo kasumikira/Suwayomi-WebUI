@@ -6,8 +6,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import type { ReaderPageSpreadState, ReaderStateChapters, ReaderStatePages } from '@/features/reader/Reader.types.ts';
-import { ReaderResumeMode, ReadingMode } from '@/features/reader/Reader.types.ts';
+import type { ReaderStateChapters, ReaderStatePages, ReadingMode } from '@/features/reader/Reader.types.ts';
+import { ReaderResumeMode } from '@/features/reader/Reader.types.ts';
 import type { UpdateChapterPatchInput } from '@/lib/graphql/generated/graphql-base.types.ts';
 import type { ChapterIdInfo, TChapterReader } from '@/features/chapter/Chapter.types.ts';
 import { Chapters } from '@/features/chapter/services/Chapters.ts';
@@ -20,12 +20,14 @@ import groupBy from 'lodash/fp/groupBy';
 import mapValues from 'lodash/fp/mapValues';
 import maxBy from 'lodash/fp/maxBy';
 import sumBy from 'lodash/fp/sumBy';
-import { defaultPromiseErrorHandler } from '@/lib/DefaultPromiseErrorHandler.ts';
 import {
     isContinuousReadingMode,
     isContinuousVerticalReadingMode,
 } from '@/features/reader/settings/ReaderSettings.utils.tsx';
 import { Colors } from '@/lib/Colors.ts';
+import { ControlledPromise } from '@/lib/ControlledPromise.ts';
+import { AuthManager } from '@/features/authentication/AuthManager.ts';
+import { requestManager } from '@/lib/requests/RequestManager.ts';
 
 export const getInitialReaderPageIndex = (
     resumeMode: ReaderResumeMode,
@@ -142,7 +144,7 @@ const getPageBackgroundColor = (
         Left: ColorThief.Color[] | null,
     ],
     readingMode: ReadingMode,
-): string => {
+): string | undefined => {
     const isContinuousReadingModeFlag = isContinuousReadingMode(readingMode);
     const isContinuousVerticalReadingModeFlag = isContinuousVerticalReadingMode(readingMode);
 
@@ -218,108 +220,226 @@ const getPageBackgroundColor = (
         normalizedBorderColorPalettes.flat().filter(Boolean),
     );
     const proportionByHexValue = mapValues((colors) => sumBy((color) => color!.proportion, colors), colorsByHexValue);
-    const [hex] = maxBy(([_hex, proportion]) => proportion, Object.entries(proportionByHexValue))!;
+    const maxEntry = maxBy(([_hex, proportion]) => proportion, Object.entries(proportionByHexValue));
+    if (!maxEntry) {
+        return undefined;
+    }
 
-    return getNormalizedColor(hex, { white: 235, black: 30 });
+    return getNormalizedColor(maxEntry[0], { white: 235, black: 30 });
 };
 
-const updatePageBackgroundColor = async (
-    index: number,
-    url: string,
+/**
+ * Samples only 1px strips along the four borders into minimal OffscreenCanvases
+ * so color extraction never allocates or copies the full-resolution image.
+ */
+const extractPageBackgroundColor = async (
     img: HTMLImageElement,
-    setPageBackgroundColors: ReaderStatePages['setPageBackgroundColor'],
     readingMode: ReadingMode,
-): Promise<void> => {
-    const canvas = new OffscreenCanvas(img.width, img.height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    ctx.drawImage(img, 0, 0);
+): Promise<string | undefined> => {
+    if (img.width <= 0 || img.height <= 0 || typeof OffscreenCanvas === 'undefined') {
+        return undefined;
+    }
 
     const yOffset = 5;
     const xOffset = Math.trunc(img.width * 0.0275);
     const borderSampleSize = 1;
 
+    const getRegionImageData = (
+        canvas: OffscreenCanvas,
+        ctx: OffscreenCanvasRenderingContext2D,
+        sx: number,
+        sy: number,
+        sw: number,
+        sh: number,
+    ) => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        return ctx.getImageData(0, 0, sw, sh);
+    };
+
     const options = { ignoreWhite: false };
 
     const borderColorPalettes = await (async () => {
         try {
+            const horizontalCanvas = new OffscreenCanvas(img.width, borderSampleSize);
+            const horizontalCtx = horizontalCanvas.getContext('2d', { willReadFrequently: true })!;
+            const verticalCanvas = new OffscreenCanvas(borderSampleSize, img.height);
+            const verticalCtx = verticalCanvas.getContext('2d', { willReadFrequently: true })!;
+
+            horizontalCtx.imageSmoothingEnabled = false;
+            verticalCtx.imageSmoothingEnabled = false;
+
             return await Promise.all([
-                ColorThief.getPalette(ctx.getImageData(0, yOffset, img.width, borderSampleSize), options),
-                ColorThief.getPalette(ctx.getImageData(img.width - xOffset, 0, borderSampleSize, img.height), options),
-                ColorThief.getPalette(ctx.getImageData(0, img.height - yOffset, img.width, borderSampleSize), options),
-                ColorThief.getPalette(ctx.getImageData(xOffset, 0, borderSampleSize, img.height), options),
+                ColorThief.getPalette(
+                    getRegionImageData(horizontalCanvas, horizontalCtx, 0, yOffset, img.width, borderSampleSize),
+                    options,
+                ),
+                ColorThief.getPalette(
+                    getRegionImageData(
+                        verticalCanvas,
+                        verticalCtx,
+                        img.width - xOffset,
+                        0,
+                        borderSampleSize,
+                        img.height,
+                    ),
+                    options,
+                ),
+                ColorThief.getPalette(
+                    getRegionImageData(
+                        horizontalCanvas,
+                        horizontalCtx,
+                        0,
+                        img.height - yOffset,
+                        img.width,
+                        borderSampleSize,
+                    ),
+                    options,
+                ),
+                ColorThief.getPalette(
+                    getRegionImageData(verticalCanvas, verticalCtx, xOffset, 0, borderSampleSize, img.height),
+                    options,
+                ),
             ]);
-        } catch (e) {
+        } catch {
             return null;
         }
     })();
 
     if (!borderColorPalettes) {
-        return;
+        return undefined;
     }
 
-    setPageBackgroundColors((prevState) => {
-        const pageBackgroundColor = prevState[index];
-
-        if (isPageOfOutdatedPageLoadStates(url, pageBackgroundColor)) {
-            return prevState;
-        }
-
-        if (pageBackgroundColor.color) {
-            return prevState;
-        }
-
-        const color = getPageBackgroundColor(borderColorPalettes, readingMode);
-
-        return prevState.toSpliced(index, 1, { url, color });
-    });
+    return getPageBackgroundColor(borderColorPalettes, readingMode);
 };
 
-export const createUpdateReaderPageLoadState =
-    (
-        actualPages: ReaderStatePages['pages'],
-        setPagesToSpreadState: React.Dispatch<React.SetStateAction<ReaderPageSpreadState[]>>,
-        setPageLoadStates: ReaderStatePages['setPageLoadStates'],
-        setPageBackgroundColors: ReaderStatePages['setPageBackgroundColor'],
-        readingMode: ReadingMode,
-    ) =>
-    (pagesIndex: number, url: string, isPrimary: boolean = true) => {
-        if (pagesIndex > actualPages.length - 1) {
+const createAbortError = (): DOMException => new DOMException('Aborted', 'AbortError');
+
+const loadAndAnalyzeImage = (
+    url: string,
+    readingMode: ReadingMode,
+    needsColor: boolean,
+    signal: AbortSignal,
+    onSpreadResolved?: (isSpread: boolean) => void,
+): Promise<string | undefined> =>
+    new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(createAbortError());
             return;
         }
 
-        const page = actualPages[pagesIndex];
-        const { index } = isPrimary ? page.primary : page.secondary!;
-
         const img = new Image();
-        img.onload = () => {
-            updatePageBackgroundColor(index, url, img, setPageBackgroundColors, readingMode).catch(
-                defaultPromiseErrorHandler('updatePageBackgroundColor'),
-            );
 
-            if (readingMode === ReadingMode.DOUBLE_PAGE) {
-                const isSpreadPageFlag = isSpreadPage(img);
-                if (!isSpreadPageFlag) {
-                    return;
-                }
+        const clearImageListeners = () => {
+            img.onload = null;
+            img.onerror = null;
+        };
 
-                setPagesToSpreadState((prevState) => {
-                    const pageSpreadState = prevState[index];
+        const onAbort = () => {
+            clearImageListeners();
+            img.src = '';
+            reject(createAbortError());
+        };
 
-                    const isOfOutdatedSpreadState = pageSpreadState === undefined || pageSpreadState.url !== url;
-                    if (isOfOutdatedSpreadState) {
-                        return prevState;
-                    }
+        const cleanupListeners = () => {
+            clearImageListeners();
+            signal.removeEventListener('abort', onAbort);
+        };
 
-                    if (pageSpreadState.isSpread === isSpreadPageFlag) {
-                        return prevState;
-                    }
+        signal.addEventListener('abort', onAbort, { once: true });
 
-                    return prevState.toSpliced(index, 1, { url, isSpread: isSpreadPageFlag });
-                });
+        img.onload = async () => {
+            clearImageListeners();
+            try {
+                onSpreadResolved?.(isSpreadPage(img));
+                resolve(needsColor ? await extractPageBackgroundColor(img, readingMode) : undefined);
+            } catch (error) {
+                reject(error instanceof Error ? error : new Error('Failed to analyze image'));
+            } finally {
+                signal.removeEventListener('abort', onAbort);
             }
         };
-        img.crossOrigin = 'anonymous';
+
+        img.onerror = () => {
+            cleanupListeners();
+            reject(new Error('Failed to load image for analysis'));
+        };
+
+        if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+            img.crossOrigin = 'anonymous';
+        }
         img.src = url;
+    });
+
+const resolveAuthenticatedImageUrl = async (
+    url: string,
+    signal: AbortSignal,
+): Promise<{ targetUrl: string; cleanup: () => void }> => {
+    if (signal.aborted) {
+        throw createAbortError();
+    }
+
+    const { response, cleanup, abortRequest } = await requestManager.requestImage(url);
+    const aborted = new ControlledPromise<never>();
+    const onAbort = () => {
+        const abortError = createAbortError();
+        aborted.reject(abortError);
+        abortRequest(abortError);
+    };
+
+    try {
+        if (signal.aborted) {
+            onAbort();
+        } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const targetUrl = await Promise.race([aborted.promise, response]);
+        return { targetUrl, cleanup };
+    } catch (error) {
+        // Requests that already started can still create an object URL after cancellation.
+        void response.then(cleanup, cleanup);
+        throw error;
+    } finally {
+        signal.removeEventListener('abort', onAbort);
+    }
+};
+
+export const analyzeReaderPage = async ({
+    url,
+    readingMode,
+    needsColor,
+    signal,
+    onSpreadResolved,
+}: {
+    url: string;
+    readingMode: ReadingMode;
+    needsColor: boolean;
+    signal: AbortSignal;
+    onSpreadResolved?: (isSpread: boolean) => void;
+}): Promise<string | undefined> => {
+    let targetUrl = url;
+    let cleanupImageRequest: (() => void) | undefined;
+
+    if (AuthManager.isAuthRequired()) {
+        ({ targetUrl, cleanup: cleanupImageRequest } = await resolveAuthenticatedImageUrl(url, signal));
+    }
+
+    try {
+        return await loadAndAnalyzeImage(targetUrl, readingMode, needsColor, signal, onSpreadResolved);
+    } finally {
+        cleanupImageRequest?.();
+    }
+};
+
+export const createUpdateReaderPageLoadState =
+    (actualPages: ReaderStatePages['pages'], setPageLoadStates: ReaderStatePages['setPageLoadStates']) =>
+    (pagesIndex: number, url: string, isPrimary: boolean = true) => {
+        const page = actualPages[pagesIndex];
+        const loadedPage = isPrimary ? page?.primary : page?.secondary;
+        if (!loadedPage) {
+            return undefined;
+        }
+        const { index } = loadedPage;
 
         setPageLoadStates((statePageLoadStates) => {
             const pageLoadState = statePageLoadStates[index];
@@ -334,6 +454,7 @@ export const createUpdateReaderPageLoadState =
 
             return statePageLoadStates.toSpliced(index, 1, { url: pageLoadState.url, loaded: true });
         });
+        return index;
     };
 
 export const getReaderOpenChapterResumeMode = (

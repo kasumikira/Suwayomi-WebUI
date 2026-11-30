@@ -36,6 +36,7 @@ import { applyCSS, applyStyles } from '@/base/utils/ApplyStyles.ts';
 import { requestManager } from '@/lib/requests/RequestManager.ts';
 import { defaultPromiseErrorHandler } from '@/lib/DefaultPromiseErrorHandler.ts';
 import { useReaderSetPagesState } from '@/features/reader/viewer/hooks/useReaderSetPagesState.ts';
+import { useReaderProcessLoadedPages } from '@/features/reader/viewer/hooks/useReaderProcessLoadedPages.ts';
 import { EmptyViewAbsoluteCentered } from '@/base/components/feedback/EmptyViewAbsoluteCentered.tsx';
 import { getErrorMessage, noOp } from '@/lib/HelperFunctions.ts';
 import { LoadingPlaceholder } from '@/base/components/feedback/LoadingPlaceholder.tsx';
@@ -183,34 +184,16 @@ const BaseReaderChapterViewer = ({
         );
     }, [fetchPages, chapterId]);
 
-    const onLoad = useMemo(
+    const updatePageLoadState = useMemo(
         () =>
-            createUpdateReaderPageLoadState(
-                actualPages,
-                (value) => {
-                    if (isCurrentChapterRef.current) {
-                        getReaderPagesStore().setPageSpreadStates(value);
-                    }
+            createUpdateReaderPageLoadState(actualPages, (value) => {
+                if (isCurrentChapterRef.current) {
+                    getReaderPagesStore().setPageLoadStates(value);
+                }
 
-                    setPagesToSpreadState(value);
-                },
-                (value) => {
-                    if (isCurrentChapterRef.current) {
-                        getReaderPagesStore().setPageLoadStates(value);
-                    }
-
-                    setPageLoadStates(value);
-                },
-                (value) => {
-                    if (isCurrentChapterRef.current) {
-                        getReaderPagesStore().setPageBackgroundColor(value);
-                    }
-
-                    setPageBackgroundColors(value);
-                },
-                readingMode,
-            ),
-        [actualPages, readingMode],
+                setPageLoadStates(value);
+            }),
+        [actualPages],
     );
 
     const onError = useMemo(
@@ -294,6 +277,38 @@ const BaseReaderChapterViewer = ({
             }
         },
         (value) => updateState(value, noOp, getReaderPagesStore().setTransitionPageMode.bind(getReaderPagesStore())),
+    );
+    const updatePageSpreadState = useCallback((value: Parameters<typeof setPagesToSpreadState>[0]) => {
+        if (isCurrentChapterRef.current) {
+            getReaderPagesStore().setPageSpreadStates(value);
+        }
+
+        setPagesToSpreadState(value);
+    }, []);
+    const updatePageBackgroundColor = useCallback((value: Parameters<typeof setPageBackgroundColors>[0]) => {
+        if (isCurrentChapterRef.current) {
+            getReaderPagesStore().setPageBackgroundColor(value);
+        }
+
+        setPageBackgroundColors(value);
+    }, []);
+    const retryPageAnalysis = useReaderProcessLoadedPages({
+        arePagesFetched,
+        pagesFromResponse: pagesResponse.data?.fetchChapterPages?.pages,
+        pageLoadStates,
+        readingMode,
+        setPagesToSpreadState: updatePageSpreadState,
+        setPageBackgroundColors: updatePageBackgroundColor,
+    });
+
+    const onLoad = useCallback(
+        (pagesIndex: number, url: string, isPrimary: boolean = true) => {
+            const index = updatePageLoadState(pagesIndex, url, isPrimary);
+            if (index !== undefined) {
+                retryPageAnalysis(index, url);
+            }
+        },
+        [retryPageAnalysis, updatePageLoadState],
     );
 
     useReaderConvertPagesForReadingMode(
