@@ -7,7 +7,7 @@
  */
 
 import type { MutableRefObject } from 'react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Stack from '@mui/material/Stack';
 import { useTheme } from '@mui/material/styles';
 import Box from '@mui/material/Box';
@@ -45,7 +45,64 @@ import { useResizeObserver } from '@/base/hooks/useResizeObserver.tsx';
 import type { ChapterIdInfo } from '@/features/chapter/Chapter.types.ts';
 import { READER_DEFAULT_PAGES_STATE } from '@/features/reader/stores/ReaderPagesStore.ts';
 
-import { getReaderChaptersStore, getReaderPagesStore } from '@/features/reader/stores/ReaderStore.ts';
+import {
+    getReaderChaptersStore,
+    getReaderPagesStore,
+    useReaderSettingsStore,
+} from '@/features/reader/stores/ReaderStore.ts';
+import { READER_BACKGROUND_TO_COLOR } from '@/features/reader/settings/ReaderSettings.constants.tsx';
+import { ReaderPageTurnContext } from '@/features/reader/viewer/pager/ReaderPageTurnContext.ts';
+
+const HiddenAdjacentChapterPreview = ({
+    isPreviousChapter,
+    isNextChapter,
+    readingDirection,
+}: {
+    isPreviousChapter: boolean;
+    isNextChapter: boolean;
+    readingDirection: ReadingDirection;
+}) => {
+    const backgroundColor = useReaderSettingsStore('backgroundColor');
+    const {
+        isActive: isPageTurnActive,
+        showPreviousChapterPreview,
+        showNextChapterPreview,
+    } = useContext(ReaderPageTurnContext);
+
+    const isAdjacentChapterPreviewActive =
+        isPageTurnActive &&
+        ((isPreviousChapter && showPreviousChapterPreview) || (isNextChapter && showNextChapterPreview));
+    if (!isAdjacentChapterPreviewActive) {
+        return null;
+    }
+
+    const targetIsLeft = readingDirection === ReadingDirection.LTR ? isPreviousChapter : !isPreviousChapter;
+    const previewLeft = targetIsLeft
+        ? 'calc(var(--reader-page-turn-viewport-left, 0px) - var(--reader-page-turn-viewport-width, 100vw))'
+        : 'calc(var(--reader-page-turn-viewport-left, 0px) + var(--reader-page-turn-viewport-width, 100vw))';
+
+    return (
+        <Box
+            aria-hidden
+            data-reader-page-turn-target=""
+            style={{
+                left: previewLeft,
+                top: 'var(--reader-page-turn-viewport-top, 0px)',
+            }}
+            sx={{
+                position: 'fixed',
+                width: 'var(--reader-page-turn-viewport-width, 100vw)',
+                height: 'var(--reader-page-turn-viewport-height, 100vh)',
+                display: 'grid',
+                placeItems: 'center',
+                backgroundColor: READER_BACKGROUND_TO_COLOR[backgroundColor],
+                pointerEvents: 'none',
+            }}
+        >
+            <LoadingPlaceholder />
+        </Box>
+    );
+};
 
 const BaseReaderChapterViewer = ({
     currentPageIndex,
@@ -360,7 +417,13 @@ const BaseReaderChapterViewer = ({
 
     if (pagesResponse.loading || !arePagesFetched) {
         if (shouldHideChapter) {
-            return null;
+            return !isContinuousReadingModeActive ? (
+                <HiddenAdjacentChapterPreview
+                    isPreviousChapter={isPreviousChapter}
+                    isNextChapter={isNextChapter}
+                    readingDirection={readingDirection}
+                />
+            ) : null;
         }
 
         return (

@@ -56,7 +56,7 @@ const BaseReaderDoublePagedPager = ({
     return (
         <BasePager
             {...props}
-            createPage={(page, pagesIndex, shouldLoad, shouldDisplay, _setRef, ...baseProps) => {
+            createPage={(page, pagesIndex, shouldLoad, displayMode, _setRef, ...baseProps) => {
                 const { primary, secondary } = page;
 
                 const currentSecondaryPageIndex = getIndexOfPage(currentPage);
@@ -72,11 +72,11 @@ const BaseReaderDoublePagedPager = ({
                             pagesIndex,
                             true,
                             pageLoadStates[primary.index].loaded,
-                            isPreloadMode,
+                            isPreloadMode && displayMode !== 'preview',
                             onLoad,
                             onError,
                             shouldLoad,
-                            shouldDisplay && isPrimaryPage && shouldLoad,
+                            displayMode !== 'hidden' && shouldLoad && (isPrimaryPage || displayMode === 'preview'),
                             currentPage.primary.index,
                             totalPages,
                             ...baseProps,
@@ -90,11 +90,13 @@ const BaseReaderDoublePagedPager = ({
                                 pagesIndex,
                                 false,
                                 pageLoadStates[secondary.index].loaded,
-                                isPreloadMode,
+                                isPreloadMode && displayMode !== 'preview',
                                 onLoad,
                                 onError,
                                 shouldLoad,
-                                shouldDisplay && isSecondaryPage && shouldLoad,
+                                displayMode !== 'hidden' &&
+                                    shouldLoad &&
+                                    (isSecondaryPage || displayMode === 'preview'),
                                 currentSecondaryPageIndex,
                                 totalPages,
                                 ...baseProps,

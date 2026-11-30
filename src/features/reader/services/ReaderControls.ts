@@ -60,6 +60,14 @@ import {
 import { Confirmation } from '@/base/AppAwaitableComponent.ts';
 import { i18n } from '@/i18n';
 
+type ReaderPageTurnHandler = (step: 'previous' | 'next') => boolean;
+
+let readerPageTurnHandler: ReaderPageTurnHandler | undefined;
+
+export const setReaderPageTurnHandler = (handler: ReaderPageTurnHandler | undefined): void => {
+    readerPageTurnHandler = handler;
+};
+
 const getScrollDirectionInvert = (
     scrollDirection: ScrollDirection,
     scrollOffset: ScrollOffset,
@@ -363,7 +371,12 @@ class ReaderControlsClass {
         );
     }
 
-    openPage(page: number | 'previous' | 'next', forceDirection?: Direction, hideOverlay: boolean = true): void {
+    openPage(
+        page: number | 'previous' | 'next',
+        forceDirection?: Direction,
+        hideOverlay: boolean = true,
+        usePageTurnAnimation: boolean = true,
+    ): void {
         const { currentPageIndex, setPageToScrollToIndex, pages, transitionPageMode, setTransitionPageMode } =
             getReaderPagesStore();
         const { readingDirection, readingMode, shouldShowTransitionPage } = getReaderSettingsStore();
@@ -377,8 +390,6 @@ class ReaderControlsClass {
         );
 
         const currentPage = getPage(currentPageIndex, pages);
-        const previousPageIndex = getNextPageIndex('previous', currentPage.pagesIndex, pages);
-        const nextPageIndex = getNextPageIndex('next', currentPage.pagesIndex, pages);
         const indexOfFirstPage = getIndexOfPage(pages[0]);
         const indexOfLastPage = getIndexOfPage(pages[pages.length - 1]);
 
@@ -397,6 +408,14 @@ class ReaderControlsClass {
         if (typeof page === 'number') {
             setPageToScrollToIndex(page);
             hideTransitionPage();
+            return;
+        }
+
+        if (
+            usePageTurnAnimation &&
+            !isContinuousReadingModeActive &&
+            readerPageTurnHandler?.(convertedPage === 'previous' ? 'previous' : 'next')
+        ) {
             return;
         }
 
@@ -452,7 +471,7 @@ class ReaderControlsClass {
             return;
         }
 
-        setPageToScrollToIndex(isPreviousMode ? previousPageIndex : nextPageIndex);
+        setPageToScrollToIndex(getNextPageIndex(isPreviousMode ? 'previous' : 'next', currentPage.pagesIndex, pages));
     }
 
     useUpdateCurrentPageIndex(): (pageIndex: number, debounceChapterUpdate?: boolean, endReached?: boolean) => void {

@@ -24,17 +24,19 @@ const BaseReaderPagedPager = ({
     return (
         <BasePager
             {...props}
-            createPage={(page, pagesIndex, shouldLoad, shouldDisplay, _setRef, ...baseProps) =>
+            createPage={(page, pagesIndex, shouldLoad, displayMode, _setRef, ...baseProps) =>
                 createReaderPage(
                     page,
                     pagesIndex,
                     true,
                     pageLoadStates[page.primary.index].loaded,
-                    isPreloadMode,
+                    isPreloadMode && displayMode !== 'preview',
                     onLoad,
                     onError,
                     shouldLoad,
-                    shouldDisplay && shouldLoad && currentPageIndex === page.primary.index,
+                    displayMode !== 'hidden' &&
+                        shouldLoad &&
+                        (currentPageIndex === page.primary.index || displayMode === 'preview'),
                     currentPageIndex,
                     totalPages,
                     ...baseProps,

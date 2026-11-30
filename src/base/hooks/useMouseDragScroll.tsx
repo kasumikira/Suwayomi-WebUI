@@ -29,8 +29,11 @@ const Y = 1;
 export const useMouseDragScroll = (
     ref?: MutableRefObject<HTMLElement | null>,
     scrollDirection: ScrollDirection = ScrollDirection.XY,
+    disabled: boolean = false,
 ) => {
     const [isDragging, setIsDragging] = useState(false);
+    const disabledRef = useRef(disabled);
+    disabledRef.current = disabled;
 
     const elementStyle = useRef<CSSStyleDeclaration>(undefined);
     const previousClickPosX = useRef<Positions>([0, 0, 0]);
@@ -188,7 +191,7 @@ export const useMouseDragScroll = (
                 resetDragTimeout = undefined;
             }, 0);
 
-            if (!withInertia || !isHandlingMouseMoveEvents) {
+            if (!withInertia || !isHandlingMouseMoveEvents || disabledRef.current) {
                 return;
             }
 
@@ -209,7 +212,7 @@ export const useMouseDragScroll = (
                 return;
             }
 
-            if (!shouldStartHandlingMouseMoveEvents(e)) {
+            if (disabledRef.current || !shouldStartHandlingMouseMoveEvents(e)) {
                 return;
             }
 

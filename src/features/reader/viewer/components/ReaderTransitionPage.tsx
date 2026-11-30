@@ -11,10 +11,16 @@ import Stack from '@mui/material/Stack';
 import Button from '@mui/material/Button';
 import { Link } from 'react-router-dom';
 import type { ComponentProps } from 'react';
-import { memo, useMemo } from 'react';
+import { memo, useContext, useMemo } from 'react';
 import { useTheme } from '@mui/material/styles';
 import { useLingui } from '@lingui/react/macro';
-import { ReaderBackgroundColor, ReaderTransitionPageMode, ReadingMode } from '@/features/reader/Reader.types.ts';
+import {
+    ReaderBackgroundColor,
+    ReaderTransitionPageMode,
+    ReadingDirection,
+    ReadingMode,
+} from '@/features/reader/Reader.types.ts';
+import { ReaderPageTurnContext } from '@/features/reader/viewer/pager/ReaderPageTurnContext.ts';
 import { isTransitionPageVisible } from '@/features/reader/viewer/pager/ReaderPager.utils.tsx';
 import { useBackButton } from '@/base/hooks/useBackButton.ts';
 import { applyCSS, applyStyles } from '@/base/utils/ApplyStyles.ts';
@@ -112,14 +118,33 @@ const BaseReaderTransitionPage = ({
     const manga = useReaderStore('manga');
     const scrollbar = useReaderScrollbarStore((state) => state);
     const transitionPageMode = useReaderPagesStore('transitionPageMode');
-    const { readingMode, backgroundColor, shouldShowTransitionPage } = useReaderSettingsStore((state) => ({
-        readingMode: state.readingMode.value,
-        backgroundColor: state.backgroundColor,
-        shouldShowTransitionPage: state.shouldShowTransitionPage,
-    }));
+    const { readingMode, readingDirection, backgroundColor, shouldShowTransitionPage } = useReaderSettingsStore(
+        (state) => ({
+            readingMode: state.readingMode.value,
+            readingDirection: state.readingDirection.value,
+            backgroundColor: state.backgroundColor,
+            shouldShowTransitionPage: state.shouldShowTransitionPage,
+        }),
+    );
+    const { isActive: isPageTurnActive } = useContext(ReaderPageTurnContext);
 
     const isPreviousType = type === ReaderTransitionPageMode.PREVIOUS;
     const isNextType = type === ReaderTransitionPageMode.NEXT;
+    const isContinuousReadingModeActive = isContinuousReadingMode(readingMode);
+
+    const isAdjacentPreviewSlot = useReaderPagesStore((state) => {
+        if (
+            isContinuousReadingModeActive ||
+            !isPageTurnActive ||
+            state.transitionPageMode !== ReaderTransitionPageMode.NONE ||
+            state.pages.length === 0
+        ) {
+            return false;
+        }
+
+        const currentPagesIndex = getPage(state.currentPageIndex, state.pages).pagesIndex;
+        return isPreviousType ? currentPagesIndex === 0 : currentPagesIndex === state.pages.length - 1;
+    });
 
     const isFirstChapter = !!currentChapterName && !previousChapterName;
     const isLastChapter = !!currentChapterName && !nextChapterName;
@@ -129,21 +154,36 @@ const BaseReaderTransitionPage = ({
     const forceShowTransitionPage =
         forceShowFirstChapterPreviousTransitionPage || forceShowLastChapterNextTransitionPage;
 
+    const isCurrentTransitionPage = !isContinuousReadingModeActive && transitionPageMode === type;
+
     if (!shouldShowTransitionPage && !forceShowTransitionPage) {
         return null;
     }
 
-    if (!isTransitionPageVisible(type, transitionPageMode, readingMode)) {
+    if (!isTransitionPageVisible(type, transitionPageMode, readingMode) && !isAdjacentPreviewSlot) {
         return null;
     }
 
+    const targetIsLeft = readingDirection === ReadingDirection.LTR ? isPreviousType : isNextType;
+    const previewLeft = targetIsLeft
+        ? 'calc(var(--reader-page-turn-viewport-left, 0px) - var(--reader-page-turn-viewport-width, 100vw))'
+        : 'calc(var(--reader-page-turn-viewport-left, 0px) + var(--reader-page-turn-viewport-width, 100vw))';
+
     return (
         <Stack
+            aria-hidden={isAdjacentPreviewSlot ? true : undefined}
+            inert={isAdjacentPreviewSlot || undefined}
+            data-reader-page-turn-transition-current={isCurrentTransitionPage ? '' : undefined}
+            data-reader-page-turn-target={isAdjacentPreviewSlot ? '' : undefined}
             sx={{
                 justifyContent: 'center',
                 alignItems: 'center',
                 ...applyStyles(!isContinuousReadingMode(readingMode), {
                     backgroundColor: READER_BACKGROUND_TO_COLOR[backgroundColor],
+                }),
+                ...applyStyles(isAdjacentPreviewSlot, {
+                    position: 'fixed',
+                    pointerEvents: 'none',
                 }),
                 ...applyStyles(isContinuousReadingMode(readingMode), {
                     position: 'sticky',
@@ -159,6 +199,12 @@ const BaseReaderTransitionPage = ({
                 ...applyCSS(!isContinuousReadingMode(readingMode), {
                     width: `calc(100dvw - ${scrollbar.ySize}px - ${readerNavBarWidth}px)`,
                     height: `calc(100dvh - ${scrollbar.xSize}px)`,
+                }),
+                ...applyCSS(isAdjacentPreviewSlot, {
+                    left: previewLeft,
+                    top: 'var(--reader-page-turn-viewport-top, 0px)',
+                    width: 'var(--reader-page-turn-viewport-width, 100vw)',
+                    height: 'var(--reader-page-turn-viewport-height, 100vh)',
                 }),
                 ...applyCSS(isContinuousReadingMode(readingMode), {
                     ...applyCSS(isContinuousVerticalReadingMode(readingMode), {
