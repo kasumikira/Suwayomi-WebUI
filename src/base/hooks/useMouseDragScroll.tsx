@@ -77,7 +77,7 @@ export const useMouseDragScroll = (
             }
         };
 
-        const inertiaMove = () => {
+        const inertiaMove = (): boolean => {
             const calcVelocity = (positions: Positions, clickTimes: ClickTimes, size: number): number =>
                 (((positions[LATEST] - positions[OLDEST]) / (clickTimes[LATEST] - clickTimes[OLDEST])) * 1000) / size;
 
@@ -111,7 +111,7 @@ export const useMouseDragScroll = (
             const isValidVelocity = a0VCoerced !== 0 && v > 0 && !Number.isNaN(a0VCoerced);
             if (!isValidVelocity) {
                 clearInertiaInterval();
-                return;
+                return false;
             }
 
             const calcDelta = (size: number, unit: number): number =>
@@ -140,6 +140,7 @@ export const useMouseDragScroll = (
             const isScrollPossible = isScrollXPossible || isScrollYPossible;
             if (!isScrollPossible) {
                 clearInertiaInterval();
+                return false;
             }
 
             if (handleScrollX) {
@@ -149,17 +150,20 @@ export const useMouseDragScroll = (
             if (handleScrollY) {
                 element.scrollTop = newScrollPos[Y];
             }
+
+            return true;
         };
 
         let isHandlingMouseMoveEvents = false;
+        let resetDragTimeout: number | undefined;
         const shouldStartHandlingMouseMoveEvents = (e: MouseEvent) => {
             if (isHandlingMouseMoveEvents) {
                 return true;
             }
 
             const hasScrollBar = [
-                element.clientHeight < element.scrollHeight,
                 element.clientWidth < element.scrollWidth,
+                element.clientHeight < element.scrollHeight,
             ];
             const didPosChange = [
                 Math.abs(previousClickPosX.current[LATEST] - e.pageX) > 0,
@@ -169,7 +173,42 @@ export const useMouseDragScroll = (
             return (hasScrollBar[X] && didPosChange[X]) || (hasScrollBar[Y] && didPosChange[Y]);
         };
 
+        let detachDragListeners = () => {};
+
+        const stopDrag = (withInertia: boolean) => {
+            detachDragListeners();
+
+            // move disabling drag handling to next event loop cycle so that e.g. the resulting mouse click at the end of the dragging can be ignored
+            if (resetDragTimeout !== undefined) {
+                window.clearTimeout(resetDragTimeout);
+            }
+            resetDragTimeout = window.setTimeout(() => {
+                isHandlingMouseMoveEvents = false;
+                setIsDragging(false);
+                resetDragTimeout = undefined;
+            }, 0);
+
+            if (!withInertia || !isHandlingMouseMoveEvents) {
+                return;
+            }
+
+            scrollAtT0.current = [element.scrollLeft, element.scrollTop];
+
+            const inertiaLoop = () => {
+                if (!inertiaMove()) {
+                    return;
+                }
+                inertiaTimeInterval.current = requestAnimationFrame(inertiaLoop);
+            };
+            inertiaTimeInterval.current = requestAnimationFrame(inertiaLoop);
+        };
+
         const handleMouseMove = (e: MouseEvent) => {
+            if ((e.buttons & 1) === 0) {
+                stopDrag(false);
+                return;
+            }
+
             if (!shouldStartHandlingMouseMoveEvents(e)) {
                 return;
             }
@@ -191,23 +230,12 @@ export const useMouseDragScroll = (
             }
         };
 
+        const handleDragCancel = () => {
+            stopDrag(false);
+        };
+
         const handleMouseUp = () => {
-            element.removeEventListener('mousemove', handleMouseMove);
-            element.removeEventListener('mouseup', handleMouseUp);
-
-            // move disabling drag handling to next event loop cycle so that e.g. the resulting mouse click at the end of the dragging can be ignored
-            setTimeout(() => {
-                isHandlingMouseMoveEvents = false;
-                setIsDragging(false);
-            }, 0);
-
-            scrollAtT0.current = [element.scrollLeft, element.scrollTop];
-
-            const inertiaLoop = () => {
-                inertiaMove();
-                inertiaTimeInterval.current = requestAnimationFrame(inertiaLoop);
-            };
-            inertiaTimeInterval.current = requestAnimationFrame(inertiaLoop);
+            stopDrag(true);
         };
 
         const handleMouseDown = (e: MouseEvent) => {
@@ -217,6 +245,7 @@ export const useMouseDragScroll = (
             }
 
             e.preventDefault();
+            detachDragListeners();
 
             // Store initial positions for absolute positioning during drag
             initialMousePos.current = [e.pageX, e.pageY];
@@ -227,7 +256,16 @@ export const useMouseDragScroll = (
             previousClickTime.current = [Date.now() - 2, Date.now() - 1, Date.now()];
 
             element.addEventListener('mousemove', handleMouseMove, { passive: true });
-            element.addEventListener('mouseup', handleMouseUp);
+            window.addEventListener('mouseup', handleMouseUp);
+            window.addEventListener('blur', handleDragCancel);
+            window.addEventListener('contextmenu', handleDragCancel);
+            detachDragListeners = () => {
+                element.removeEventListener('mousemove', handleMouseMove);
+                window.removeEventListener('mouseup', handleMouseUp);
+                window.removeEventListener('blur', handleDragCancel);
+                window.removeEventListener('contextmenu', handleDragCancel);
+                detachDragListeners = () => {};
+            };
 
             clearInertiaInterval();
         };
@@ -237,6 +275,10 @@ export const useMouseDragScroll = (
         return () => {
             element.removeEventListener('mousedown', handleMouseDown);
             element.removeEventListener('wheel', clearInertiaInterval);
+            detachDragListeners();
+            if (resetDragTimeout !== undefined) {
+                window.clearTimeout(resetDragTimeout);
+            }
             clearInertiaInterval();
         };
     }, [ref, scrollDirection]);
